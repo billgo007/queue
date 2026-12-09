@@ -2500,11 +2500,12 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
           seqMap[biz] += 1;
           var hour = 9 + Math.floor(Math.random() * 11);
           var created = base + hour * 3600000 + Math.floor(Math.random() * 60) * 60000;
-          if (d === 0 && created > now - 600000) continue;
+          if (d === 0 && created > now - 300000) continue;
           var wait = 4 + Math.floor(Math.random() * 22);
           var serve = 4 + Math.floor(Math.random() * 15);
           var winNo = 1 + Math.floor(Math.random() * 4);
           var called = created + wait * 60000;
+          if (d === 0 && called > now - 120000) continue;
           var miss = Math.random() < 0.07;
           var phone = '13' + String(100000000 + Math.floor(Math.random() * 899999999));
           tickets.push({
@@ -2575,6 +2576,15 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
       function save() {
         try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { }
       }
+      // 演示模式：标签页之间不依赖 storage 事件（file:// 下常不触发），读取前直接重载
+      function reload() {
+        try {
+          var raw2 = localStorage.getItem(KEY);
+          if (!raw2) return;
+          var d2 = JSON.parse(raw2);
+          if (d2 && d2.halls && d2.tickets && d2.windows) db = d2;
+        } catch (e) { }
+      }
       function hallByCode(code) {
         for (var i = 0; i < db.halls.length; i++) if (db.halls[i].code === code) return db.halls[i];
         return null;
@@ -2595,6 +2605,14 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
         var c = db.tickets.filter(function (t) { return t.window_id === winId && t.status === 'calling'; });
         return c.length ? c[0] : null;
       }
+      // 同一浏览器多标签页同步（演示模式用，正式版由服务端保证一致）
+      try {
+        window.addEventListener('storage', function (e) {
+          if (e.key === KEY && e.newValue) {
+            try { db = JSON.parse(e.newValue); } catch (err) { }
+          }
+        });
+      } catch (e) { }
       function sweep(hallId) {
         var n = 0, now = Date.now();
         db.tickets.forEach(function (t) {
@@ -2614,7 +2632,10 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
       return {
         mode: 'local',
 
+        _debug: function () { return db; },
+
         async publicHalls() {
+          reload();
           return db.halls.filter(function (h) { return h.active; }).map(function (h) {
             var o = initials(h);
             o.waiting = queueOf(h.id).length;
@@ -2689,6 +2710,7 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
         },
 
         async windowState(token) {
+          reload();
           var w = winByToken(token);
           if (!w) return { ok: false, error: 'bad_token' };
           var hall = hallById(w.hall_id) || {};
@@ -2735,6 +2757,7 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
           if (!cur) return { ok: false, error: 'no_current' };
           if (cur.recall >= 3) return { ok: false, error: 'max_recall' };
           cur.recall += 1;
+          cur.recalled_at = Date.now();
           cur.miss_at = Date.now() + (cur.recall >= 3 ? 60000 : 90000);
           save();
           return { ok: true, id: cur.id, code: cur.code, biz: cur.biz, win_no: w.no, recall: cur.recall };
@@ -2761,13 +2784,18 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
         },
 
         async voiceFeed(hallCode, since) {
+          reload();
           var hall = hallByCode(hallCode);
           if (!hall) return { ok: false, error: 'hall_not_found' };
           var from = tsOf(since) || 0;
+          function stamp(t) { return t.recalled_at || t.called_at || 0; }
           var items = db.tickets.filter(function (t) {
-            return t.hall_id === hall.id && t.called_at && t.called_at > from;
-          }).sort(function (a, b) { return a.called_at - b.called_at; }).map(function (t) {
-            return { id: t.id, code: t.code, win_no: t.win_no, recall: t.recall, called_at: iso(t.called_at) };
+            return t.hall_id === hall.id && stamp(t) > from;
+          }).sort(function (a, b) { return stamp(a) - stamp(b); }).map(function (t) {
+            return {
+              id: t.id, code: t.code, win_no: t.win_no, recall: t.recall,
+              called_at: iso(t.called_at), at: iso(stamp(t))
+            };
           });
           return { ok: true, items: items };
         },
@@ -2796,6 +2824,7 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
         },
 
         async hallQueue(token, hallCode) {
+          reload();
           var s = staffOf(token);
           if (!s) return { ok: false, error: 'bad_token' };
           var hall = s.role === 'manager' ? hallById(s.hall_id) : hallByCode(hallCode);
@@ -3061,6 +3090,7 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
   };
 })();
 
+
 </script>
 <script>
 /* ============================================================
@@ -3141,6 +3171,7 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
   }
 
   var api = sb ? cloudStore() : window.LocalStore.create();
+  try { window.__zyApi = api; } catch (e) { }
   var MODE = api.mode;
 
   /* ---------------- 工具 ---------------- */
@@ -3406,7 +3437,9 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
   var S = {
     staffToken: null, staff: null,
     halls: [],
-    tick: null
+    tick: null,
+    voiceLastIso: null,
+    voiceSeen: {}
   };
 
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
@@ -3779,7 +3812,12 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
       if (feed.ok) recent = feed.items || [];
     } catch (e) { }
     var last = recent.length ? recent[recent.length - 1] : null;
-    S.voiceLastIso = last ? last.called_at : new Date().toISOString();
+    // 锚点取服务端时间并向前留 5 秒重叠，避免手机时钟偏差漏播；从未有记录时只看最近 1 小时
+    S.voiceLastIso = last
+      ? new Date(Math.max(0, tsOf(last.at || last.called_at) - 5000)).toISOString()
+      : new Date(Date.now() - 120000).toISOString();
+    S.voiceSeen = {};
+    recent.forEach(function (it) { S.voiceSeen[it.id + ':' + (it.recall || 1)] = 1; });
     voiceItems = recent.slice().reverse().slice(0, 8);
 
     var html = page(hall.name + ' · 发声设备', '/v', '<span class="tag on"><span class="dot"></span>在线</span>');
@@ -3788,7 +3826,7 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
     if (last) {
       html += '<div class="voice-code" id="vCode">' + esc(last.code) + '</div>';
       html += '<div class="voice-sub" id="vSub">请到 ' + cnNum(last.win_no || 1) + ' 号台席</div>';
-      html += '<div class="tiny muted center" style="margin-top:8px">' + fmtTime(last.called_at) +
+      html += '<div class="tiny muted center" style="margin-top:8px" id="vMeta">' + fmtTime(last.at || last.called_at) +
         ((last.recall || 1) > 1 ? ' · 第 ' + last.recall + ' 次播报' : '') + '</div>';
     } else {
       html += '<div class="voice-code" id="vCode">—</div>';
@@ -3804,7 +3842,7 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
     html += voiceItems.length ? voiceItems.map(function (v) {
       return '<div class="list-item"><span class="no">' + esc(v.code) + '</span>' +
         '<span class="tiny muted" style="flex:1">' + cnNum(v.win_no || 1) + ' 号台席' + ((v.recall || 1) > 1 ? ' · 重呼' : '') + '</span>' +
-        '<span class="tiny muted">' + fmtTime(v.called_at) + '</span></div>';
+        '<span class="tiny muted">' + fmtTime(v.at || v.called_at) + '</span></div>';
     }).join('') : '<div class="empty">暂无记录</div>';
     html += '</div>';
     html += '<div class="notice">建议关闭系统通知、锁定屏幕常亮，音量固定。语音在本机合成，断网也能播。</div>';
@@ -4224,16 +4262,33 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
         var p = parseHash().parts;
         if (p[0] !== 'v' || p[1] !== vcode) return;
         var res = await api.voiceFeed(vcode, S.voiceLastIso);
-        if (!res.ok || !res.items.length) return;
-        S.voiceLastIso = res.items[res.items.length - 1].called_at;
-        res.items.forEach(function (it) {
-          announce(it.win_no || 1, it.code, it.recall || 1);
+        if (!res.ok || !res.items.length) {
+          // 自愈：连续 1 分钟拉不到新记录，把锚点回退 10 分钟重试（已播记录有去重，不会重复播报）
+          S.voiceMiss = (S.voiceMiss || 0) + 1;
+          if (S.voiceMiss >= 20) {
+            S.voiceMiss = 0;
+            S.voiceLastIso = new Date(Date.now() - 600000).toISOString();
+          }
+          return;
+        }
+        S.voiceMiss = 0;
+        var lastItem = res.items[res.items.length - 1];
+        S.voiceLastIso = lastItem.at || lastItem.called_at;
+        var fresh = res.items.filter(function (it) {
+          return !S.voiceSeen[it.id + ':' + (it.recall || 1)];
+        });
+        if (!fresh.length) return;
+        fresh.forEach(function (it) {
+          S.voiceSeen[it.id + ':' + (it.recall || 1)] = 1;
+          try { announce(it.win_no || 1, it.code, it.recall || 1); } catch (e) { }
           var c = document.getElementById('vCode');
           var s = document.getElementById('vSub');
+          var m = document.getElementById('vMeta');
           if (c) c.textContent = it.code;
           if (s) s.textContent = '请到 ' + cnNum(it.win_no || 1) + ' 号台席';
+          if (m) m.textContent = fmtTime(it.at || it.called_at) + ((it.recall || 1) > 1 ? ' · 第 ' + it.recall + ' 次播报' : '');
         });
-        renderVoiceList(res.items);
+        renderVoiceList(fresh);
       }, 3000);
     }
 
@@ -4252,13 +4307,19 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
 
   var voiceItems = [];
   function renderVoiceList(items) {
-    voiceItems = items.concat(voiceItems).slice(0, 8);
+    var seen = {}, merged = [];
+    items.concat(voiceItems).forEach(function (v) {
+      var k = v.id + ':' + (v.recall || 1);
+      if (!seen[k]) { seen[k] = 1; merged.push(v); }
+    });
+    merged.sort(function (a, b) { return tsOf(b.at || b.called_at) - tsOf(a.at || a.called_at); });
+    voiceItems = merged.slice(0, 8);
     var box = document.getElementById('vList');
     if (!box) return;
     box.innerHTML = voiceItems.map(function (v) {
       return '<div class="list-item"><span class="no">' + esc(v.code) + '</span>' +
         '<span class="tiny muted" style="flex:1">' + cnNum(v.win_no || 1) + ' 号台席' + ((v.recall || 1) > 1 ? ' · 重呼' : '') + '</span>' +
-        '<span class="tiny muted">' + fmtTime(v.called_at) + '</span></div>';
+        '<span class="tiny muted">' + fmtTime(v.at || v.called_at) + '</span></div>';
     }).join('') || '<div class="empty">暂无记录</div>';
   }
 
