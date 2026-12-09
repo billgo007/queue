@@ -3208,7 +3208,7 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
       return true;
     } catch (e) { return false; }
   }
-  /* ---- 预录语音拼接（有录音片段用录音，没有退回 TTS） ---- */
+  /* ---- 预录语音拼接 ---- */
   function voiceClip(key) {
     var v = window.VOICE_CLIPS;
     return (v && v[key]) ? v[key] : null;
@@ -3226,36 +3226,120 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
     tokens.push('HAOTAIXI');
     return tokens;
   }
-  var voicePlaying = false;
-  function playClips(tokens) {
-    if (voicePlaying) { try { window.__lastVoiceCut = true; } catch (e) { } }
-    voicePlaying = true;
-    var idx = 0;
-    function next() {
-      if (idx >= tokens.length) { voicePlaying = false; return; }
-      var key = tokens[idx++];
-      var src = voiceClip(key);
-      if (!src) { setTimeout(next, 40); return; }
-      var a = new Audio(src);
-      a.onended = function () { setTimeout(next, 90); };
-      a.onerror = function () { setTimeout(next, 40); };
-      var pr = a.play();
-      if (pr && pr.catch) pr.catch(function () { voicePlaying = false; });
-    }
-    next();
+
+  var vCtx = null, vBuf = {}, vDecoding = null, vDecodeOk = null;
+
+  function getCtx() {
+    try {
+      if (!vCtx) {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        vCtx = new AC();
+      }
+      if (vCtx.state === 'suspended') { try { vCtx.resume(); } catch (e) { } }
+      return vCtx;
+    } catch (e) { return null; }
   }
+
+  function uriToBuf(uri) {
+    var b64 = String(uri).split(',')[1] || '';
+    var bin = window.atob(b64);
+    var len = bin.length;
+    var u8 = new Uint8Array(len);
+    for (var i = 0; i < len; i++) u8[i] = bin.charCodeAt(i);
+    return u8.buffer;
+  }
+
+  function decodeAll() {
+    if (vDecoding) return vDecoding;
+    var ctx = getCtx();
+    if (!ctx) { vDecoding = Promise.resolve(false); return vDecoding; }
+    var clips = window.VOICE_CLIPS || {};
+    var keys = Object.keys(clips);
+    vDecoding = Promise.all(keys.map(function (k) {
+      return new Promise(function (res) {
+        try {
+          var ab = uriToBuf(clips[k]);
+          var done = false;
+          var finish = function () { if (!done) { done = true; res(); } };
+          ctx.decodeAudioData(ab, function (buf) { vBuf[k] = buf; finish(); }, finish);
+          setTimeout(finish, 4000);
+        } catch (e) { res(); }
+      });
+    })).then(function () {
+      vDecodeOk = Object.keys(vBuf).length >= 10;
+      try { window.__voiceDiag = { decoded: Object.keys(vBuf).length, total: keys.length }; } catch (e) { }
+      return vDecodeOk;
+    });
+    return vDecoding;
+  }
+
+  /* 主路径：Web Audio 一次性排程，整句连续播完，不依赖逐段接力 */
+  function playWebAudio(tokens) {
+    var ctx = getCtx();
+    if (!ctx) return false;
+    if (ctx.state === 'suspended') { try { ctx.resume(); } catch (e) { } }
+    var t = ctx.currentTime + 0.08;
+    var played = 0;
+    for (var i = 0; i < tokens.length; i++) {
+      var b = vBuf[tokens[i]];
+      if (!b) continue;
+      var src = ctx.createBufferSource();
+      src.buffer = b;
+      src.connect(ctx.destination);
+      try { src.start(t); } catch (e) { continue; }
+      t += b.duration + 0.08;
+      played++;
+    }
+    try { window.__lastVoicePlayed = played; } catch (e) { }
+    return played > 0;
+  }
+
+  /* 兜底路径：单元素接力，带超时推进，避免卡死 */
+  function playChain(tokens) {
+    var i = 0;
+    var keep = [];
+    function step() {
+      if (i >= tokens.length) { keep = []; return; }
+      var src = voiceClip(tokens[i++]);
+      if (!src) { step(); return; }
+      var a = new Audio(src);
+      keep.push(a);
+      var moved = false;
+      var go = function () { if (moved) return; moved = true; setTimeout(step, 80); };
+      a.onended = go;
+      a.onerror = go;
+      setTimeout(go, 6000);
+      try { var p = a.play(); if (p && p.catch) p.catch(function () { }); } catch (e) { go(); }
+    }
+    step();
+  }
+
+  function playClips(tokens, fallbackText) {
+    decodeAll().then(function (ok) {
+      if (ok && playWebAudio(tokens)) {
+        try { window.__lastVoiceMode = 'webaudio'; } catch (e) { }
+        return;
+      }
+      try { window.__lastVoiceMode = 'chain'; } catch (e) { }
+      playChain(tokens);
+      setTimeout(function () {
+        try { if (!window.__lastVoicePlayed) window.__lastVoiceMode = 'chain'; } catch (e) { }
+      }, 500);
+    });
+  }
+
   function announce(winNo, code, recall) {
     try { if (navigator.vibrate) navigator.vibrate(recall <= 1 ? [180, 90, 180] : 120); } catch (e) { }
-    var useClips = !!window.VOICE_CLIPS;
-    if (useClips) {
-      var tokens = announceTokens(winNo, code);
-      window.__lastVoiceTokens = tokens;
-      window.__lastVoiceMode = 'clips';
-      playClips(tokens);
+    var text = '请 ' + speakCode(code) + ' 号客户 到 ' + cnNum(winNo) + ' 号台席';
+    if (!window.VOICE_CLIPS) {
+      window.__lastVoiceMode = 'tts';
+      speak(text);
       return;
     }
-    window.__lastVoiceMode = 'tts';
-    speak('请 ' + speakCode(code) + ' 号客户 到 ' + cnNum(winNo) + ' 号台席');
+    var tokens = announceTokens(winNo, code);
+    window.__lastVoiceTokens = tokens;
+    playClips(tokens, text);
   }
 
   var ERR = {
@@ -3711,7 +3795,11 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
       html += '<div class="voice-sub" id="vSub">等待叫号</div>';
     }
     html += '</div>';
-    html += '<div class="wrap"><button class="btn ghost" data-act="voiceTest" data-code="' + esc(code) + '">测试播报</button></div>';
+    html += '<div class="wrap"><button class="btn ' + (window.__voiceUnlocked ? 'ghost' : 'primary') + '" data-act="voiceTest" data-code="' + esc(code) + '">' +
+      (window.__voiceUnlocked ? '测试播报' : '开启播报（首次必点一次）') + '</button></div>';
+    if (!window.__voiceUnlocked) {
+      html += '<div class="notice">手机浏览器规定：页面必须先被点过一次，才允许自动出声。点上面的按钮确认能听到声音后，之后所有叫号都会自动播报，不需要再点。</div>';
+    }
     html += '<div class="sec">最近叫号</div><div class="card" id="vList">';
     html += voiceItems.length ? voiceItems.map(function (v) {
       return '<div class="list-item"><span class="no">' + esc(v.code) + '</span>' +
@@ -4262,8 +4350,10 @@ window.VOICE_CLIPS = {"0": "data:audio/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAGlzb21tcD
     }
 
     if (act === 'voiceTest') {
-      var vc = el.getAttribute('data-code');
+      window.__voiceUnlocked = true;
+      getCtx();
       announce(1, 'A001', 1);
+      setTimeout(function () { render(); }, 250);
       return;
     }
 
